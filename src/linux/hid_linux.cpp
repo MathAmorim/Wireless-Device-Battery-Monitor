@@ -302,6 +302,19 @@ bool HidDev::GetFeatureByte(BYTE reportId, BYTE& value) {
     return true;
 }
 
+bool HidDev::GetInputReport(BYTE reportId, std::vector<BYTE>& out) {
+    if (!ok() || !c_.inLen()) return false;
+#ifdef HIDIOCGINPUT
+    out.assign(c_.inLen(), 0);
+    out[0] = reportId;
+    return ioctl(fd_, HIDIOCGINPUT(out.size()), out.data()) >= 0;
+#else
+    (void)reportId;
+    (void)out;
+    return false;
+#endif
+}
+
 // ---- helpers (same behaviour as the Windows backend) ------------------------------------------
 
 std::wstring HidProduct(const HidColl& c) { return c.product; }
