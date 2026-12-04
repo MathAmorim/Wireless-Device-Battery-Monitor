@@ -623,7 +623,7 @@ HFONT MakeFont(int px, int weight, const wchar_t* face, const wchar_t* fallback,
     for (const wchar_t* f : { face, fallback }) {
         int h_px = (f == fallback && fallbackPx > 0) ? fallbackPx : px;
         HFONT h = CreateFontW(-h_px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                              CLEARTYPE_QUALITY, DEFAULT_PITCH, f);
+                              ANTIALIASED_QUALITY, DEFAULT_PITCH, f);
         HDC dc = CreateCompatibleDC(nullptr);
         HGDIOBJ o = SelectObject(dc, h);
         wchar_t got[LF_FACESIZE] = {};
@@ -850,7 +850,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     Rgb full = g_light ? Rgb{ 16, 124, 16 } : Rgb{ 108, 203, 95 };  // Windows "success" green
     HFONT icons = MakeFont(Px(16), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
     HFONT bolt = MakeFont(Px(11), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
-    HFONT text = MakeFont(Px(13), FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI", Px(12));
+    HFONT text = MakeFont(Px(13), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");
     HFONT caption = MakeFont(std::max(8, Px(7)), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // never under 8 px
     // Ring style (PR #110) is drawn in the normal one-row layout only; stacked and vertical keep the text.
     const bool ring = g_ringStyle && !g_stacked && barH <= barW;

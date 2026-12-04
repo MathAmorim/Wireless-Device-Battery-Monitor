@@ -139,13 +139,13 @@ void DrawProgressBar(HDC dc, const RECT& r, int percent, COLORREF barColor, COLO
 
 std::wstring KindToString(DeviceKind k) {
     switch (k) {
-        case DeviceKind::Mouse: return L"Mouse";
-        case DeviceKind::Headset: return L"Headset";
-        case DeviceKind::Keyboard: return L"Keyboard";
-        case DeviceKind::Gamepad: return L"Gamepad";
-        case DeviceKind::Phone: return L"Phone";
-        case DeviceKind::Microphone: return L"Microphone";
-        default: return L"Device";
+        case DeviceKind::Mouse: return T(L"Mouse");
+        case DeviceKind::Headset: return T(L"Headset");
+        case DeviceKind::Keyboard: return T(L"Keyboard");
+        case DeviceKind::Gamepad: return T(L"Gamepad");
+        case DeviceKind::Phone: return T(L"Phone");
+        case DeviceKind::Microphone: return T(L"Microphone");
+        default: return T(L"Device");
     }
 }
 
@@ -236,7 +236,7 @@ void PaintOverview(HWND w, HDC dc, const RECT& area, int64_t now) {
         // Subtitle: Connection type (via)
         SelectObject(dc, g_fontSmall);
         RECT viaRect{ left + Ui(w, 20), top + Ui(w, 36), left + cardW - Ui(w, 20), top + Ui(w, 52) };
-        Text(dc, d.via, viaRect, P().muted);
+        Text(dc, T(d.via), viaRect, P().muted);
 
         // Battery level display
         int pct = d.percent;
@@ -324,7 +324,7 @@ void PaintDetails(HWND w, HDC dc, const RECT& area, int64_t now) {
     Text(dc, headTitle, nameRect, P().text);
 
     SelectObject(dc, g_fontRegular);
-    std::wstring sub = d.via + L"  •  " + (d.connected ? T(L"Connected") : T(L"Disconnected")) +
+    std::wstring sub = T(d.via) + L"  •  " + (d.connected ? T(L"Connected") : T(L"Disconnected")) +
                        (d.charging ? (L"  •  " + std::wstring(T(L"Charging ⚡"))) : L"");
     RECT subRect{ headCard.left + Ui(w, 18), y + Ui(w, 50), headCard.right - Ui(w, 160), y + Ui(w, 75) };
     Text(dc, sub, subRect, P().muted);
@@ -447,10 +447,10 @@ void PaintDetails(HWND w, HDC dc, const RECT& area, int64_t now) {
         Text(dc, T(L"No charging sessions recorded yet."), RECT{ chgCard.left + Ui(w, 14), rowY, chgCard.right - Ui(w, 14), rowY + Ui(w, 25) }, P().muted);
     } else {
         // Table header
-        Text(dc, L"Date", RECT{ chgCard.left + Ui(w, 14), rowY, chgCard.left + Ui(w, 90), rowY + Ui(w, 20) }, P().muted);
-        Text(dc, L"Start → End", RECT{ chgCard.left + Ui(w, 95), rowY, chgCard.left + Ui(w, 190), rowY + Ui(w, 20) }, P().muted);
-        Text(dc, L"Duration", RECT{ chgCard.left + Ui(w, 195), rowY, chgCard.left + Ui(w, 270), rowY + Ui(w, 20) }, P().muted);
-        Text(dc, L"Status", RECT{ chgCard.left + Ui(w, 275), rowY, chgCard.right - Ui(w, 14), rowY + Ui(w, 20) }, P().muted);
+        Text(dc, T(L"Date"), RECT{ chgCard.left + Ui(w, 14), rowY, chgCard.left + Ui(w, 90), rowY + Ui(w, 20) }, P().muted);
+        Text(dc, T(L"Start → End"), RECT{ chgCard.left + Ui(w, 95), rowY, chgCard.left + Ui(w, 190), rowY + Ui(w, 20) }, P().muted);
+        Text(dc, T(L"Duration"), RECT{ chgCard.left + Ui(w, 195), rowY, chgCard.left + Ui(w, 270), rowY + Ui(w, 20) }, P().muted);
+        Text(dc, T(L"Status"), RECT{ chgCard.left + Ui(w, 275), rowY, chgCard.right - Ui(w, 14), rowY + Ui(w, 20) }, P().muted);
         rowY += Ui(w, 22);
 
         size_t showCount = std::min<size_t>(chargeList.size(), 4);
@@ -460,11 +460,11 @@ void PaintDetails(HWND w, HDC dc, const RECT& area, int64_t now) {
             std::tm tmVal{};
             localtime_s(&tmVal, &t);
             wchar_t dateBuf[32]{};
-            wcsftime(dateBuf, 32, L"%b %d", &tmVal);
+            wcsftime(dateBuf, 32, L"%d/%m", &tmVal);
 
             std::wstring range = std::to_wstring(sess.startPercent) + L"% → " + std::to_wstring(sess.endPercent) + L"%";
             std::wstring dur = std::to_wstring(sess.durationMinutes) + L"m";
-            std::wstring status = sess.completed ? L"Completed ✓" : L"Interrupted";
+            std::wstring status = sess.completed ? T(L"Completed ✓") : T(L"Interrupted");
 
             Text(dc, dateBuf, RECT{ chgCard.left + Ui(w, 14), rowY, chgCard.left + Ui(w, 90), rowY + Ui(w, 20) }, P().text);
             Text(dc, range, RECT{ chgCard.left + Ui(w, 95), rowY, chgCard.left + Ui(w, 190), rowY + Ui(w, 20) }, P().text);
@@ -503,10 +503,10 @@ void PaintComparison(HWND w, HDC dc, const RECT& area, int64_t now) {
     RECT tableHead{ area.left + pad, y, area.right - pad, y + Ui(w, 30) };
     RoundedRect(dc, tableHead, P().panel, P().border, 6);
     SelectObject(dc, g_fontBold);
-    Text(dc, L"Device", RECT{ tableHead.left + Ui(w, 16), y, tableHead.left + Ui(w, 240), y + Ui(w, 30) }, P().muted);
-    Text(dc, L"Category", RECT{ tableHead.left + Ui(w, 245), y, tableHead.left + Ui(w, 350), y + Ui(w, 30) }, P().muted);
-    Text(dc, L"Drain Rate", RECT{ tableHead.left + Ui(w, 355), y, tableHead.left + Ui(w, 500), y + Ui(w, 30) }, P().muted);
-    Text(dc, L"Est. Full Runtime", RECT{ tableHead.left + Ui(w, 505), y, tableHead.right - Ui(w, 16), y + Ui(w, 30) }, P().muted);
+    Text(dc, T(L"Device"), RECT{ tableHead.left + Ui(w, 16), y, tableHead.left + Ui(w, 240), y + Ui(w, 30) }, P().muted);
+    Text(dc, T(L"Category"), RECT{ tableHead.left + Ui(w, 245), y, tableHead.left + Ui(w, 350), y + Ui(w, 30) }, P().muted);
+    Text(dc, T(L"Drain Rate"), RECT{ tableHead.left + Ui(w, 355), y, tableHead.left + Ui(w, 500), y + Ui(w, 30) }, P().muted);
+    Text(dc, T(L"Est. Full Runtime"), RECT{ tableHead.left + Ui(w, 505), y, tableHead.right - Ui(w, 16), y + Ui(w, 30) }, P().muted);
 
     y += Ui(w, 36);
 
@@ -543,11 +543,11 @@ void PaintChargingHistory(HWND w, HDC dc, const RECT& area) {
     RECT tableHead{ area.left + pad, y, area.right - pad, y + Ui(w, 32) };
     RoundedRect(dc, tableHead, P().panel, P().border, 6);
     SelectObject(dc, g_fontBold);
-    Text(dc, L"Date & Time", RECT{ tableHead.left + Ui(w, 16), y, tableHead.left + Ui(w, 150), y + Ui(w, 32) }, P().muted);
-    Text(dc, L"Device", RECT{ tableHead.left + Ui(w, 155), y, tableHead.left + Ui(w, 380), y + Ui(w, 32) }, P().muted);
-    Text(dc, L"Start → End Level", RECT{ tableHead.left + Ui(w, 385), y, tableHead.left + Ui(w, 520), y + Ui(w, 32) }, P().muted);
-    Text(dc, L"Duration", RECT{ tableHead.left + Ui(w, 525), y, tableHead.left + Ui(w, 620), y + Ui(w, 32) }, P().muted);
-    Text(dc, L"Outcome", RECT{ tableHead.left + Ui(w, 625), y, tableHead.right - Ui(w, 16), y + Ui(w, 32) }, P().muted);
+    Text(dc, T(L"Date & Time"), RECT{ tableHead.left + Ui(w, 16), y, tableHead.left + Ui(w, 150), y + Ui(w, 32) }, P().muted);
+    Text(dc, T(L"Device"), RECT{ tableHead.left + Ui(w, 155), y, tableHead.left + Ui(w, 380), y + Ui(w, 32) }, P().muted);
+    Text(dc, T(L"Start → End Level"), RECT{ tableHead.left + Ui(w, 385), y, tableHead.left + Ui(w, 520), y + Ui(w, 32) }, P().muted);
+    Text(dc, T(L"Duration"), RECT{ tableHead.left + Ui(w, 525), y, tableHead.left + Ui(w, 620), y + Ui(w, 32) }, P().muted);
+    Text(dc, T(L"Outcome"), RECT{ tableHead.left + Ui(w, 625), y, tableHead.right - Ui(w, 16), y + Ui(w, 32) }, P().muted);
 
     y += Ui(w, 38);
 
@@ -574,7 +574,7 @@ void PaintChargingHistory(HWND w, HDC dc, const RECT& area) {
         std::wstring levelStr = std::to_wstring(s.startPercent) + L"% → " + std::to_wstring(s.endPercent) + L"% (+" +
                                 std::to_wstring(s.endPercent - s.startPercent) + L"%)";
         std::wstring durStr = std::to_wstring(s.durationMinutes) + L" min";
-        std::wstring outStr = s.completed ? L"Completed ✓" : L"Interrupted";
+        std::wstring outStr = s.completed ? T(L"Completed ✓") : T(L"Interrupted");
 
         Text(dc, dateBuf, RECT{ rowRect.left + Ui(w, 16), y, rowRect.left + Ui(w, 150), y + Ui(w, 36) }, P().muted);
         Text(dc, s.deviceName, RECT{ rowRect.left + Ui(w, 155), y, rowRect.left + Ui(w, 380), y + Ui(w, 36) }, P().text);
@@ -613,10 +613,10 @@ void PaintDashboard(HWND w) {
 
     // App Title on Top-Left
     SelectObject(memDC, g_fontTitle);
-    Text(memDC, L"BatteryHub  •  Dashboard", RECT{ Ui(w, 20), 0, Ui(w, 300), navH }, P().text);
+    Text(memDC, T(L"BatteryHub  •  Dashboard"), RECT{ Ui(w, 20), 0, Ui(w, 300), navH }, P().text);
 
     // Tab buttons in navigation bar
-    const wchar_t* tabTitles[] = { L"Overview", L"Device Details", L"Battery Comparison", L"Charging History" };
+    const wchar_t* tabTitles[] = { T(L"Overview"), T(L"Device Details"), T(L"Battery Comparison"), T(L"Charging History") };
     int tabX = Ui(w, 320);
     int tabW = Ui(w, 150);
     int tabH = Ui(w, 36);
@@ -775,7 +775,7 @@ void Show(HWND owner) {
     RECT bounds{ 0, 0, 960, 680 };
     AdjustWindowRectEx(&bounds, WS_OVERLAPPEDWINDOW, FALSE, WS_EX_APPWINDOW);
 
-    g_dashWnd = CreateWindowExW(WS_EX_APPWINDOW, kDashboardClass, L"BatteryHub Dashboard",
+    g_dashWnd = CreateWindowExW(WS_EX_APPWINDOW, kDashboardClass, T(L"BatteryHub Dashboard"),
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
                                 bounds.right - bounds.left, bounds.bottom - bounds.top,
                                 owner, nullptr, inst, nullptr);
