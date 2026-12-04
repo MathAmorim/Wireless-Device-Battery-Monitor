@@ -28,4 +28,5 @@ install(FILES "${PROJECT_SOURCE_DIR}/LICENSE"
 
 install(FILES "${PROJECT_SOURCE_DIR}/linux/99-wireless-battery.rules"
     DESTINATION "${WB_UDEV_DIR}"
-    COMPONENT Udev)
+    COMPONENT Udev
+    OPTIONAL)
