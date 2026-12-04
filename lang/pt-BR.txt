@@ -258,3 +258,6 @@ Tray icons show the device type = Ícones da bandeja mostram o tipo de dispositi
 No battery info ({count}) = Sem informação de bateria ({count})
 Animate charging devices = Animar dispositivos carregando
 Show on MyDockFinder (experimental) = Mostrar no MyDockFinder (experimental)
+
+Color battery by level = Colorir por nível de bateria
+On USB cable: show only [Mouse] [Plug] (hide %) = No cabo USB: mostrar apenas [Mouse] [🔌] (ocultar %)

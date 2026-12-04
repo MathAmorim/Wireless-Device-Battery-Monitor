@@ -14,6 +14,9 @@ struct WidgetItem {
     std::wstring text;      // shown instead of the percentage when set (coarse levels like "Low")
     bool charging = false;
     bool full     = false;  // on power and fully charged: a green check mark instead of the bolt
+    bool wired    = false;  // connected via USB cable -> shows [Mouse] [Plug]
+    bool hidePctOnCable = false;
+    bool colorByLevel = true;
     bool dim      = false;  // asleep / stale value
     bool low      = false;
     bool bluetooth = false;  // picks the Bluetooth icon when the device type is unknown

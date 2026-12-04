@@ -60,14 +60,14 @@ constexpr GUID kConsoleDisplayStateGuid = {
 };
 // "Check battery every" choices in seconds; 60 is the default. A poll resets an awake device's sleep timer,
 // so a device only sleeps if its timer is shorter than the interval.
-constexpr DWORD POLL_SECONDS[] = { 30, 60, 120, 300, 600, 900, 1800, 3600 };
-constexpr int LOW_BATTERY = 15;
+constexpr DWORD POLL_SECONDS[] = { 2, 5, 15, 30, 60, 120, 300, 600, 900, 1800, 3600 };
+constexpr int LOW_BATTERY = 20;
 constexpr UINT PLACEHOLDER_ID = 1;
 constexpr UINT ALERT_ICON_ID = 2;
 
 enum MenuId : UINT {
     ID_REFRESH = 100, ID_AUTOSTART, ID_HIDE_LAST_KNOWN, ID_WIDGET_BACKGROUND, ID_EXIT, ID_MODE_WIDGET, ID_MODE_TRAY, ID_SUPPORT, ID_REPORT,
-    ID_BRAND_COLORS, ID_STACKED, ID_SHOW_DISCONNECTED, ID_RECORD_HISTORY, ID_DIM_SLEEPING,
+    ID_BRAND_COLORS, ID_COLOR_BY_LEVEL, ID_HIDE_PCT_ON_CABLE, ID_STACKED, ID_SHOW_DISCONNECTED, ID_RECORD_HISTORY, ID_DIM_SLEEPING,
     ID_TRAY_WHEN_EMPTY, ID_MAKE_ROOM, ID_FAR_LEFT, ID_PERCENT_SIGN, ID_RING_STYLE, ID_BEFORE_APPS, ID_CONNECTION_ICONS, ID_KEEP_MOUSE_LAST_KNOWN, ID_SHORT_RUNTIME_ALERT, ID_HOVER_CARD, ID_HOVER_CHART, ID_TRAY_DEVICE_ICONS, ID_ANIMATE_CHARGING, ID_TRACK_SINCE, ID_TRACK_AWAKE, ID_TRACK_EMPTY, ID_RUNTIME_WIDGET, ID_MODE_MYFINDER, ID_CHARGED_ALERT, ID_TIERED_ALERTS, ID_DASHBOARD,
     ID_PLACE_AUTO, ID_PLACE_TOP, ID_PLACE_TRAY, ID_PLACE_BOTTOM,  // "Position on a vertical taskbar"
     ID_POSITION_FIRST = 700,  // "Position on the taskbar": ID_POSITION_FIRST + 0..5, then the custom value
@@ -135,7 +135,9 @@ bool g_farLeft = false;      // widget at the left end of the taskbar instead of
 bool g_beforeApps = false;   // widget just left of the taskbar apps (menu option, PR #760)
 bool g_keepMouseLastKnown = false;  // with "Hide last known", still show mice (menu option, PR #1422)
 bool g_brandColors = false;  // off by default; known brands get their color (Razer green, Logitech blue, ...)
-std::atomic<DWORD> g_pollIntervalMs{ 60 * 1000 };  // set from the menu, read by the worker thread
+bool g_colorByLevel = true;  // color percentage by level (Green / Yellow-Orange gradient / Red / Cyan)
+bool g_hidePctOnCable = false;  // show only [Mouse] [Plug] when on USB cable
+std::atomic<DWORD> g_pollIntervalMs{ 2 * 1000 };  // set from the menu, read by the worker thread
 bool g_trackSince = false, g_trackAwake = false, g_trackEmpty = false;  // "Battery tracking" menu, off by default
 bool g_demo = false;         // --demo (see DemoDevices)
 bool g_trace = false;        // --trace: one line per poll in %TEMP%\wirelessbattery-trace.log (PR #303)
@@ -538,12 +540,33 @@ void SaveTrackAwake(bool on) { SaveBoolSetting(L"TrackAwakeTime", on); }
 bool LoadTrackEmpty() { return LoadBoolSetting(L"TrackTimeToEmpty", false); }
 void SaveTrackEmpty(bool on) { SaveBoolSetting(L"TrackTimeToEmpty", on); }
 DWORD LoadPollSeconds() {
-    DWORD v = 60, sz = sizeof(v);
+    DWORD v = 2, sz = sizeof(v);
     RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"PollIntervalSeconds", RRF_RT_REG_DWORD, nullptr, &v, &sz);
-    return std::clamp<DWORD>(v, 30, 24 * 60 * 60);
+    return std::clamp<DWORD>(v, 2, 24 * 60 * 60);
 }
 void SavePollSeconds(DWORD seconds) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"PollIntervalSeconds", REG_DWORD, &seconds, sizeof(seconds));
+}
+
+std::wstring SanitizePctRegName(const std::wstring& key) {
+    std::wstring out = L"LastPct_";
+    for (wchar_t c : key) out += (c == L'\\' || c == L'/') ? L'_' : c;
+    return out;
+}
+
+int LoadLastPct(const std::wstring& key) {
+    DWORD v = 0xFFFFFFFF, sz = sizeof(v);
+    std::wstring name = SanitizePctRegName(key);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, name.c_str(), RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS && v <= 100)
+        return (int)v;
+    return -1;
+}
+
+void SaveLastPct(const std::wstring& key, int pct) {
+    if (pct < 0 || pct > 100) return;
+    DWORD v = (DWORD)pct;
+    std::wstring name = SanitizePctRegName(key);
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, name.c_str(), REG_DWORD, &v, sizeof(v));
 }
 
 bool AutostartEnabled() {
@@ -954,7 +977,10 @@ void UpdateWidget() {
         }
         it.charging = !offline && !e->st.asleep && e->st.charging;
         it.full = !offline && (e->st.full || (e->st.charging && it.percent >= 100));
-        it.dim = ShouldDim(e->st) || IsStale(*e);
+        it.wired = !offline && (e->st.via == L"USB cable" || e->st.via == L"Cabo USB");
+        it.hidePctOnCable = g_hidePctOnCable;
+        it.colorByLevel = g_colorByLevel;
+        it.dim = (!it.charging && !it.wired) && (ShouldDim(e->st) || IsStale(*e));
         it.low = !offline && !it.charging && it.percent >= 0 && it.percent <= LOW_BATTERY;
         it.bluetooth = e->st.via == L"Bluetooth";
         it.wirelessLink = !offline && e->st.via.rfind(L"2.4 GHz", 0) == 0;
@@ -1064,10 +1090,16 @@ void OnResults(std::vector<DeviceStatus>& results) {
     g_lastPollTick = tick;
     for (auto& s : results) {
         auto& e = g_entries[s.key];
-        if (!e.uid) e.uid = StableId(s.key);
+        if (!e.uid) {
+            e.uid = StableId(s.key);
+            if (!g_demo) e.lastPct = LoadLastPct(s.key);
+        }
         const int previousPercent = e.st.connected && !e.st.asleep ? e.st.percent : -1;  // the last fresh reading
         e.st = s;
-        if (s.percent >= 0) e.lastPct = s.percent;
+        if (s.percent >= 0) {
+            if (!g_demo && e.lastPct != s.percent) SaveLastPct(s.key, s.percent);
+            e.lastPct = s.percent;
+        }
         if (reading_freshness::Confirmed(s.percent, s.connected, s.asleep)) e.lastReadingTick = GetTickCount64();
         e.lastSeen = GetTickCount64();
         e.missStreak = 0;
@@ -1610,6 +1642,8 @@ void ShowMenu() {
         AppendMenuW(display, MF_POPUP | (g_wantWidget ? 0 : MF_GRAYED), (UINT_PTR)sub, T(L"Show the widget on"));
         icons.SetLast(display, 0xE7F4);  // TVMonitor
     }
+    AppendMenuW(display, MF_STRING | (g_colorByLevel ? MF_CHECKED : 0), ID_COLOR_BY_LEVEL, T(L"Color battery by level"));
+    AppendMenuW(display, MF_STRING | (g_hidePctOnCable ? MF_CHECKED : 0), ID_HIDE_PCT_ON_CABLE, T(L"On USB cable: show only [Mouse] [Plug] (hide %)"));
     AppendMenuW(display, MF_STRING | (g_brandColors ? MF_CHECKED : 0), ID_BRAND_COLORS, T(L"Brand colors (Razer green, Logitech blue, ...)"));
     AppendMenuW(display, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(display, MF_STRING | (g_hideLastKnown ? MF_CHECKED : 0), ID_HIDE_LAST_KNOWN, T(L"Hide last known / asleep devices"));
@@ -1708,6 +1742,17 @@ void ShowMenu() {
         case ID_TRAY_WHEN_EMPTY: SetTrayWhenEmpty(!g_trayWhenEmpty); break;
         case ID_SHOW_DISCONNECTED: SetShowDisconnectedDevices(!g_showDisconnectedDevices); break;
         case ID_DIM_SLEEPING: SetDimSleeping(!g_dimSleeping); break;
+        case ID_COLOR_BY_LEVEL:
+            g_colorByLevel = !g_colorByLevel;
+            SaveBoolSetting(L"ColorByLevel", g_colorByLevel);
+            RedrawAll();
+            UpdateWidget();
+            break;
+        case ID_HIDE_PCT_ON_CABLE:
+            g_hidePctOnCable = !g_hidePctOnCable;
+            SaveBoolSetting(L"HidePctOnCable", g_hidePctOnCable);
+            UpdateWidget();
+            break;
         case ID_RECORD_HISTORY: g_recordHistory = !g_recordHistory; SaveRecordHistory(g_recordHistory); UpdateWidget(); break;
         case ID_LIMIT_OFF: SetChargeLimit(0); break;
         case ID_DASHBOARD:
@@ -2061,7 +2106,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 }
                 if (handle && wp == DBT_DEVICEREMOVECOMPLETE)
                     DropBluetoothRadioWatch(reinterpret_cast<const DEV_BROADCAST_HANDLE*>(lp)->dbch_handle);
-                RefreshSoon(2500);
+                RefreshSoon(400);
                 for (auto& src : g_sources) src->DevicesChanged();
             } else if (handle && (wp == DBT_DEVICEQUERYREMOVE || wp == DBT_DEVICEREMOVEPENDING)) {
                 // Let the radio go: an open handle would block its removal.
@@ -2431,6 +2476,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     widget::SetAnimateCharging(g_animateCharging);
     g_widgetBackground = LoadWidgetBackground();
     g_brandColors = LoadBrandColors();
+    g_colorByLevel = LoadBoolSetting(L"ColorByLevel", true);
+    g_hidePctOnCable = LoadBoolSetting(L"HidePctOnCable", false);
     g_stacked = LoadStacked();
     g_makeRoom = LoadMakeRoom();
     widget::SetMakeRoom(g_makeRoom);

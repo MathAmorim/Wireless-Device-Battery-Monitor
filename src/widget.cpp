@@ -613,6 +613,7 @@ wchar_t Glyph(DeviceKind k, bool bluetooth) {
     }
 }
 constexpr wchar_t kBolt = 0xE945;            // LightningBolt
+constexpr wchar_t kPlug = 0xE83E;            // Power Plug / Cable
 constexpr wchar_t kCheck = 0xE73E;           // CheckMark, in place of the bolt once fully charged
 constexpr wchar_t kWifi = 0xE701;            // Wifi: device on a 2.4 GHz receiver (PR #2277)
 constexpr wchar_t kBatteryUnknown = 0xE996;  // shown when there is nothing to display
@@ -683,6 +684,53 @@ Mask RenderMask(const std::wstring& s, HFONT font, bool darkOnLight) {
 
 struct Rgb { int r, g, b; };
 
+Rgb LerpRgb(Rgb a, Rgb b, int num, int den) {
+    if (den <= 0) return a;
+    num = std::clamp(num, 0, den);
+    return {
+        a.r + (b.r - a.r) * num / den,
+        a.g + (b.g - a.g) * num / den,
+        a.b + (b.b - a.b) * num / den,
+    };
+}
+
+void ComputeLevelColors(const WidgetItem& it, Rgb& outTop, Rgb& outBot, bool& outGrad) {
+    Rgb fg = g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 };
+    Rgb charge = g_light ? Rgb{ 0, 120, 212 } : Rgb{ 96, 205, 255 };     // #60CDFF / #0078D4
+    Rgb red = g_light ? Rgb{ 196, 30, 40 } : Rgb{ 255, 90, 90 };          // #FF5A5A (0..20%)
+    Rgb green = g_light ? Rgb{ 24, 155, 80 } : Rgb{ 46, 204, 113 };       // #2ECC71 (51..100%)
+    outGrad = false;
+
+    if (!it.colorByLevel) {
+        outTop = outBot = (it.low ? red : fg);
+        return;
+    }
+    if (it.charging || it.wired) {
+        outTop = outBot = charge;
+        return;
+    }
+    if (it.percent < 0) {
+        outTop = outBot = fg;
+        return;
+    }
+    if (it.percent <= 20) {
+        outTop = outBot = red;
+        return;
+    }
+    if (it.percent >= 51) {
+        outTop = outBot = green;
+        return;
+    }
+    // 21% to 50%: Smooth gradient from Yellow (#FFE000) to Orange (#FF6600), centered on #FFA500.
+    Rgb yellowTop = g_light ? Rgb{ 215, 155, 0 } : Rgb{ 255, 228, 0 };
+    Rgb orangeMid = g_light ? Rgb{ 205, 115, 0 } : Rgb{ 255, 165, 0 };
+    Rgb orangeBot = g_light ? Rgb{ 190, 75, 0 }  : Rgb{ 255, 102, 0 };
+    int num = 50 - std::clamp(it.percent, 21, 50);
+    outTop = LerpRgb(yellowTop, orangeMid, num, 29);
+    outBot = LerpRgb(orangeMid, orangeBot, num, 29);
+    outGrad = true;
+}
+
 struct Canvas {
     int w, h;
     std::vector<DWORD> px;  // premultiplied BGRA
@@ -703,6 +751,13 @@ struct Canvas {
         if (rowsTo < 0 || rowsTo > m.h) rowsTo = m.h;
         for (int j = std::max(0, rowsFrom); j < rowsTo; j++)
             for (int i = 0; i < m.w; i++) Blend(x + i, y + j, c, m.a[j * m.w + i] * alpha / 255);
+    }
+    void DrawGradient(const Mask& m, int x, int y, Rgb cTop, Rgb cBot, int alpha) {
+        int den = std::max(1, m.h - 1);
+        for (int j = 0; j < m.h; j++) {
+            Rgb rowColor = LerpRgb(cTop, cBot, j, den);
+            for (int i = 0; i < m.w; i++) Blend(x + i, y + j, rowColor, m.a[j * m.w + i] * alpha / 255);
+        }
     }
 };
 
@@ -747,6 +802,8 @@ struct Piece {
     int bx = 0, by = 0;
     int barPct = -1;  // >= 0: thin level bar under the text (branded devices)
     Rgb barColor{};
+    Rgb colorBot{};
+    bool hasGradient = false;
     Mask halo;        // glow drawn behind the glyph (branded devices)
     int haloR = 0, haloAlpha = 0;
     int px = INT_MIN, py = 0;  // fixed top-left position (stacked and vertical layouts); INT_MIN = flow left to right
@@ -825,15 +882,18 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
             for (size_t k = (size_t)base; k < out.size(); k++) out[k].item = (int)i;  // the hover card finds it
             continue;
         }
-        Rgb tc = it.low ? red : fg;
-        bool mark = it.charging || it.full;  // bolt while charging, green check mark once full
-        bool link = !mark && g_connectionIcons && it.wirelessLink;  // wireless mark otherwise (opt-in)
+        Rgb tcTop, tcBot;
+        bool hasGrad = false;
+        ComputeLevelColors(it, tcTop, tcBot, hasGrad);
+        bool showText = !(it.wired && it.hidePctOnCable);
+        bool mark = !it.wired && (it.charging || it.full);  // bolt while charging on dock, green check mark once full; USB cable uses [Mouse] [Plug]
+        bool link = !it.wired && !mark && g_connectionIcons && it.wirelessLink;  // wireless mark otherwise (opt-in)
         size_t glyph = out.size();
-        slots.push_back({ (int)glyph, (int)glyph + 1, mark || link ? (int)glyph + 2 : -1 });
         bool branded = it.accent != Accent::None;
         BrandColor bc = AccentColor(it.accent, g_light);
         Rgb accent{ bc.r, bc.g, bc.b };
-        Piece icon{ RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light), branded ? accent : fg, a, Px(5) };
+        int gapAfterMouse = it.wired ? Px(3) : (showText ? Px(5) : 0);
+        Piece icon{ RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light), branded ? accent : fg, a, gapAfterMouse };
         if (branded && !it.dim) {
             icon.haloR = Px(3);
             icon.halo = Halo(icon.m, icon.haloR);
@@ -841,15 +901,33 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         }
         icon.charging = g_animateCharging && it.charging && !it.full;
         out.push_back(std::move(icon));
-        std::wstring t = !it.text.empty() ? it.text : it.percent >= 0 ? std::to_wstring(it.percent) + (g_showPercentSign ? L"%" : L"") : L"?";
-        Piece label{ RenderMask(t, text, g_light), tc, a, mark || link ? Px(2) : 0 };
-        if (branded && it.percent >= 0) {
-            label.barPct = it.percent;
-            label.barColor = it.low ? red : accent;
+        if (it.wired) {
+            // [Mouse] [Plug]
+            Piece plug{ RenderMask(std::wstring(1, kPlug), icons, g_light), it.full ? full : charge, 255, showText ? Px(5) : 0 };
+            out.push_back(std::move(plug));
         }
-        out.push_back(std::move(label));
-        if (mark) out.push_back({ RenderMask(std::wstring(1, it.full ? kCheck : kBolt), bolt, g_light), it.full ? full : charge, a, 0 });
-        else if (link) out.push_back({ RenderMask(std::wstring(1, kWifi), bolt, g_light), fg, a * 160 / 255, 0 });
+        int labelIdx = -1;
+        int markIdx = -1;
+        if (showText) {
+            std::wstring t = !it.text.empty() ? it.text : it.percent >= 0 ? std::to_wstring(it.percent) + (g_showPercentSign ? L"%" : L"") : L"?";
+            Piece label{ RenderMask(t, text, g_light), tcTop, a, mark || link ? Px(2) : 0 };
+            label.colorBot = tcBot;
+            label.hasGradient = hasGrad;
+            if (branded && it.percent >= 0) {
+                label.barPct = it.percent;
+                label.barColor = it.low ? red : accent;
+            }
+            labelIdx = (int)out.size();
+            out.push_back(std::move(label));
+            if (mark) {
+                markIdx = (int)out.size();
+                out.push_back({ RenderMask(std::wstring(1, it.full ? kCheck : kBolt), bolt, g_light), it.full ? full : charge, a, 0 });
+            } else if (link) {
+                markIdx = (int)out.size();
+                out.push_back({ RenderMask(std::wstring(1, kWifi), bolt, g_light), fg, a * 160 / 255, 0 });
+            }
+        }
+        slots.push_back({ (int)glyph, labelIdx >= 0 ? labelIdx : (int)glyph, markIdx });
         out.back().gapAfter = i + 1 < g_items.size() ? Px(14) : 0;
         if (!it.label.empty()) {  // tiny caption in the bottom-right corner of the icon
             Piece c{ RenderMask(it.label, caption, g_light), fg, a, 0 };
@@ -1020,6 +1098,8 @@ bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT
             int tail = t < 0.5 ? 0 : (int)(p.m.h * (t - 0.5) * 2);
             cv.Draw(p.m, xs[i], ys[i], p.color, p.alpha * 80 / 100);
             cv.Draw(p.m, xs[i], ys[i], green, p.alpha, p.m.h - tail, p.m.h - head);
+        } else if (p.hasGradient) {
+            cv.DrawGradient(p.m, xs[i], ys[i], p.color, p.colorBot, p.alpha);
         } else {
             cv.Draw(p.m, xs[i], ys[i], p.color, p.alpha);
         }

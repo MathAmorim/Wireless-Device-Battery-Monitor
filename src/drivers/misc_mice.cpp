@@ -119,29 +119,43 @@ void PollMotospeed(PollContext& ctx) {
     }
 }
 
-// Xenta receiver (1D57:FA60, FA61, FA65; cable FA55 / 2155), used by Delux and Attack Shark mice.
-// FA61 is reported by an Attack Shark X6 (device request #2544, untested): same 000A:0000 collection
-// and the model code 0x10 already listed below for the X6 / R1.
-// M900 Pro reports model 30/event 40 (documented) and model 50/event 41 (captured from hardware).
+// Xenta receiver (1D57:FA60, FA61, FA65; cable FA73 / FA55 / 2155 / ...), used by Delux and Attack Shark mice.
+// M900 Pro 8K reports model 30/34/3D/50 on receiver FA65 and connects over USB cable as FA73.
 // Receivers broadcast [03][model][event][state][level] every ~2 s; nothing is sent to them. The handle
-// stays open between polls so these frames queue up. A reading counts once two frames agree, because
-// every link-up starts with a false 100% (github.com/qu1ncky/BatteryTray, XentaReceiverProvider).
+// stays open between polls so these frames queue up.
 struct XentaModel { BYTE code; const wchar_t* name; bool tens; };
 const XentaModel kXentaModels[] = {
     // Official Inphic HUB model table: https://hub.inphic.cn/assets/index-BcHQx9B6.js
-    // A device sold as IN10 MAX reported 0x73 (IN10RMax in HUB), 03 73 41 01 64,
-    // on 1D57:FA65 / "Inphic KP 8K". Keep the firmware model names distinct.
     { 0x73, L"Inphic IN10R MAX", false },
     { 0x74, L"Inphic IN10 MAX", false },  // official table; not hardware-tested
-    { 0x3D, L"Delux M900 Pro", false },
-    { 0x30, L"Delux M900 Pro", false },
-    { 0x50, L"Delux M900 Pro", false },
+    { 0x34, L"Delux M900 Pro 8K", false },
+    { 0x30, L"Delux M900 Pro 8K", false },
+    { 0x3D, L"Delux M900 Pro 8K", false },
+    { 0x50, L"Delux M900 Pro 8K", false },
+    { 0x37, L"Delux M900", false },
+    { 0x21, L"Delux M600", false },
+    { 0x32, L"Delux M600 Pro 8K", false },
+    { 0x38, L"Delux M800 Pro 3395", false },
+    { 0x39, L"Delux M800 Pro 3311", false },
+    { 0x3A, L"Delux M800 Pro+", false },
     { 0x55, L"Attack Shark X11", false },
     { 0x4E, L"Attack Shark X3 Max", false },
     { 0xE5, L"Attack Shark V3 Pro", false },
     { 0x24, L"Attack Shark V6", false },
     { 0x10, L"Attack Shark X6 / R1", true },  // level reported in tens (0-10)
 };
+
+bool IsXentaCablePid(USHORT pid) {
+    switch (pid) {
+        case 0xFA73: case 0xFA55: case 0x2155:
+        case 0xFA71: case 0xFA72: case 0xFA74: case 0xFA75:
+        case 0xFA76: case 0xFA77: case 0xFA78: case 0xFA79:
+        case 0xFA7A: case 0xFA7B: case 0xFA7C: case 0xFA7D:
+            return true;
+        default:
+            return false;
+    }
+}
 
 struct XentaListener {
     std::unique_ptr<HidDev> dev;
@@ -155,10 +169,35 @@ struct XentaListener {
     ULONGLONG ardorConfirmedAt = 0;
 };
 std::map<std::wstring, XentaListener> g_xenta;  // by collection path
+std::wstring g_lastDeluxName;
+int g_lastDeluxPct = -1;
 
 void PollXenta(PollContext& ctx) {
-    const USHORT pids[] = { 0xFA60, 0xFA61, 0xFA65, 0xFA55, 0x2155 };
+    const USHORT deluxCablePids[] = {
+        0xFA73, 0xFA71, 0xFA72, 0xFA74, 0xFA75, 0xFA76, 0xFA77, 0xFA78,
+        0xFA79, 0xFA7A, 0xFA7B, 0xFA7C, 0xFA7D
+    };
+    const USHORT pids[] = {
+        0xFA73, 0xFA71, 0xFA72, 0xFA74, 0xFA75, 0xFA76, 0xFA77, 0xFA78,
+        0xFA79, 0xFA7A, 0xFA7B, 0xFA7C, 0xFA7D,
+        0xFA65, 0xFA60, 0xFA61, 0xFA55, 0x2155
+    };
     std::set<std::wstring> present;
+
+    // Check if Delux M900 Pro 8K cable (FA73) or receiver (FA65) is present.
+    bool deluxCablePresent = false;
+    USHORT deluxCablePid = 0;
+    for (USHORT pid : deluxCablePids) {
+        if (!ctx.IsClaimed(0x1D57, pid) && !ctx.Find(0x1D57, pid, [](const HidColl&) { return true; }).empty()) {
+            deluxCablePresent = true;
+            if (!deluxCablePid) deluxCablePid = pid;
+        }
+    }
+    bool delux8kReceiverPresent = !ctx.IsClaimed(0x1D57, 0xFA65) &&
+        !ctx.Find(0x1D57, 0xFA65, [](const HidColl& c) { return c.page() == 0x000A && c.inLen() >= 5; }).empty();
+
+    // Drain all present 000A collections.
+    const XentaListener* bestDelux = nullptr;
     for (USHORT pid : pids) {
         if (ctx.IsClaimed(0x1D57, pid)) continue;
         for (const HidColl* c : ctx.Find(0x1D57, pid, [](const HidColl& c) { return c.page() == 0x000A && c.inLen() >= 5; })) {
@@ -169,22 +208,21 @@ void PollXenta(PollContext& ctx) {
                 l.dev = std::make_unique<HidDev>();
                 if (!l.dev->OpenReadOnly(*c)) { g_xenta.erase(c->path); continue; }
             }
-            // Take everything queued since the last poll; a new listener waits for two frames.
-            ULONGLONG until = GetTickCount64() + (fresh ? 5000 : 0);
+            bool isDeluxLink = (pid == 0xFA65 || IsXentaCablePid(pid));
+            // On Delux links wait at most 500 ms on first open so sleeping mice don't stall startup.
+            ULONGLONG until = GetTickCount64() + (fresh ? (isDeluxLink ? 500 : 5000) : 0);
             std::vector<BYTE> r;
             int got = 0;
             while (true) {
-                int wait = fresh && got < 2 ? (int)std::max<LONGLONG>(1, (LONGLONG)until - (LONGLONG)GetTickCount64()) : 30;
-                if (fresh && got < 2 && (LONGLONG)until - (LONGLONG)GetTickCount64() <= 0) break;
+                int needFrames = isDeluxLink ? 1 : 2;
+                int wait = fresh && got < needFrames ? (int)std::max<LONGLONG>(1, (LONGLONG)until - (LONGLONG)GetTickCount64()) : 25;
+                if (fresh && got < needFrames && (LONGLONG)until - (LONGLONG)GetTickCount64() <= 0) break;
                 if (l.dev->Read(r, wait) < 5) break;
                 xenta_protocol::BatteryReport frame;
                 if (!xenta_protocol::ParseBatteryReport(r, frame)) continue;
                 l.prev = l.last;
                 l.last.assign(r.begin(), r.begin() + 5);
                 l.lastFrameAt = GetTickCount64();
-                // Only ARDOR's known frame shape on FA60 uses this tier decoder.
-                // Compare decoded percent, NOT the full five bytes: the fifth
-                // byte can change when the charge tier changes.
                 if (pid == 0xFA60 && r[1] == 0x00) {
                     int pct = ArdorFuryV2Percent(r.data(), r.size());
                     if (pct >= 0) {
@@ -202,14 +240,16 @@ void PollXenta(PollContext& ctx) {
                 }
                 got++;
             }
-            // For ARDOR, an established battery reading remains usable between
-            // polls. If the dongle stops sending reports for 45 s, mark asleep
-            // rather than pretending its last known percent is current.
+            if (isDeluxLink && !l.last.empty()) {
+                if (!bestDelux || l.lastFrameAt > bestDelux->lastFrameAt) bestDelux = &l;
+            }
+            if (isDeluxLink) continue;  // handled unified below
+
             bool ardorActive = pid == 0xFA60 && l.ardorConfirmed >= 0 &&
                 GetTickCount64() - l.ardorConfirmedAt <= 45000;
             if (l.last.empty()) continue;
-            if (!ardorActive && GetTickCount64() - l.lastFrameAt > 15000) continue;  // other Xenta / stale
-            bool cable = pid == 0xFA55 || pid == 0x2155;
+            if (!ardorActive && GetTickCount64() - l.lastFrameAt > 15000) continue;
+            bool cable = IsXentaCablePid(pid);
             xenta_protocol::BatteryReport frame;
             if (!xenta_protocol::ParseBatteryReport(l.last, frame)) continue;
             BYTE code = frame.model, st = frame.state, level = frame.level;
@@ -222,27 +262,13 @@ void PollXenta(PollContext& ctx) {
             s.kind = DeviceKind::Mouse;
             s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             bool agreed = l.prev == l.last;
-            // ARDOR Fury V2 shares the FA60 receiver with other Xenta devices, but
-            // broadcasts 03 00 40 33 07 for 50% and 03 00 40 73 08 for
-            // 75%. The fifth byte is not fixed. Do not apply to other PIDs.
             int ardorPct = (pid == 0xFA60 && !cable)
                 ? ArdorFuryV2Percent(l.last.data(), l.last.size()) : -1;
-            const bool delux = pid == 0xFA65 && (code == 0x30 || code == 0x50);
-            if (delux) {
-                if (st == 0x02) s.percent = 100;
-                else if (st == 0x03) {
-                    s.charging = true;
-                    if (level <= 100) s.percent = level;
-                } else if (agreed && st == 0x01 && level >= 1 && level <= 100) {
-                    s.percent = level;
-                }
-            } else if (ardorPct >= 0) {
+            if (ardorPct >= 0) {
                 s.name = L"ARDOR GAMING Fury V2";
                 if (ardorActive) s.percent = l.ardorConfirmed;
-                // While a tier changes, show the last confirmed value instead
-                // of flashing `asleep`. New tier is committed after 2 reports.
             } else if (cable || st == 0x02 || st == 0x03) {
-                s.charging = true;  // the level is frozen on external power
+                s.charging = true;
                 if (st == 0x02 && !cable) s.percent = 100;
             } else if (agreed) {
                 if (model && model->tens) {
@@ -251,11 +277,91 @@ void PollXenta(PollContext& ctx) {
                     s.percent = level;
                 }
             }
-            if (s.percent < 0 && !s.charging) s.asleep = true;  // shown with the last known value
+            if (s.percent < 0 && !s.charging) s.asleep = true;
             ctx.Add(s, 0x1D57, pid);
             break;
         }
     }
+
+    // Unified Delux M900 Pro 8K (and Inphic KP 8K on FA65) handling: cable FA73 + receiver FA65 share one entry.
+    if (deluxCablePresent || delux8kReceiverPresent) {
+        ULONGLONG now = GetTickCount64();
+        bool hasRecent = bestDelux && !bestDelux->last.empty() && (now - bestDelux->lastFrameAt <= 15000);
+        const XentaModel* model = nullptr;
+        BYTE code = 0, st = 0, level = 0;
+        if (bestDelux && !bestDelux->last.empty()) {
+            xenta_protocol::BatteryReport frame;
+            if (xenta_protocol::ParseBatteryReport(bestDelux->last, frame)) {
+                code = frame.model;
+                st = frame.state;
+                level = frame.level;
+                for (const auto& m : kXentaModels)
+                    if (m.code == code) model = &m;
+            }
+        }
+        if (model) g_lastDeluxName = model->name;
+        DeviceStatus s;
+        s.key = L"xenta:delux_mouse";
+        s.name = !g_lastDeluxName.empty() ? g_lastDeluxName : L"Delux M900 Pro 8K";
+        s.kind = DeviceKind::Mouse;
+        s.graceSec = 86400;  // keep last known value visible while mouse sleeps normally
+
+        if (deluxCablePresent) {
+            s.via = L"USB cable";
+            s.charging = true;
+            if (hasRecent) {
+                int scaled = (model && model->tens) ? level * 10 : level;
+                if (st == 0x02) {
+                    s.full = true;
+                    s.percent = 100;
+                    g_lastDeluxPct = 100;
+                } else if (scaled >= 1 && scaled <= 100) {
+                    s.percent = scaled;
+                    g_lastDeluxPct = scaled;
+                }
+            }
+            if (s.percent < 0 && g_lastDeluxPct >= 0) s.percent = g_lastDeluxPct;
+        } else {
+            s.via = L"2.4 GHz receiver";
+            if (hasRecent) {
+                int scaled = (model && model->tens) ? level * 10 : level;
+                if (st == 0x02) {
+                    s.charging = true;
+                    s.full = true;
+                    s.percent = 100;
+                    g_lastDeluxPct = 100;
+                } else if (st == 0x03) {
+                    s.charging = true;
+                    if (scaled >= 1 && scaled <= 100) {
+                        s.percent = scaled;
+                        g_lastDeluxPct = scaled;
+                    } else if (g_lastDeluxPct >= 0) {
+                        s.percent = g_lastDeluxPct;
+                    }
+                } else if (st == 0x01 && scaled >= 1 && scaled <= 100) {
+                    s.charging = false;
+                    // Only filter a sudden 100% spike on the very first frame after wake/reconnect.
+                    bool wakeSpike100 = (scaled == 100 && g_lastDeluxPct >= 0 && g_lastDeluxPct < 98 &&
+                                         (bestDelux->prev.empty() || bestDelux->prev[4] != level));
+                    if (!wakeSpike100) {
+                        s.percent = scaled;
+                        g_lastDeluxPct = scaled;
+                    } else {
+                        s.percent = g_lastDeluxPct;
+                    }
+                }
+            } else {
+                s.asleep = true;
+                s.charging = false;
+                s.percent = -1;
+            }
+        }
+        ctx.out.push_back(s);
+        if (delux8kReceiverPresent) ctx.Claim(0x1D57, 0xFA65);
+        for (USHORT pid : deluxCablePids)
+            if (!ctx.Find(0x1D57, pid, [](const HidColl&) { return true; }).empty()) ctx.Claim(0x1D57, pid);
+    }
+
     for (auto it = g_xenta.begin(); it != g_xenta.end();)  // forget receivers that were unplugged
         it = present.count(it->first) ? std::next(it) : g_xenta.erase(it);
 }
