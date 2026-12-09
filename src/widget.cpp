@@ -613,8 +613,8 @@ wchar_t Glyph(DeviceKind k, bool bluetooth) {
     }
 }
 constexpr wchar_t kBolt = 0xE945;            // LightningBolt
-constexpr wchar_t kPlug = 0xE83E;            // Power Plug / Cable
-constexpr wchar_t kCheck = 0xE73E;           // CheckMark, in place of the bolt once fully charged
+constexpr wchar_t kPlug = 0xECF0;            // USB Plug / Cable (Segoe Fluent Icons)
+constexpr wchar_t kCheck = 0xE73E;           // CheckMark
 constexpr wchar_t kWifi = 0xE701;            // Wifi: device on a 2.4 GHz receiver (PR #2277)
 constexpr wchar_t kBatteryUnknown = 0xE996;  // shown when there is nothing to display
 
@@ -849,6 +849,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     Rgb charge = g_light ? Rgb{ 0, 120, 212 } : Rgb{ 96, 205, 255 };
     Rgb full = g_light ? Rgb{ 16, 124, 16 } : Rgb{ 108, 203, 95 };  // Windows "success" green
     HFONT icons = MakeFont(Px(16), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
+    HFONT plugFont = MakeFont(Px(12), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
     HFONT bolt = MakeFont(Px(11), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
     HFONT text = MakeFont(Px(13), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");
     HFONT caption = MakeFont(std::max(8, Px(7)), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");  // never under 8 px
@@ -857,7 +858,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     HFONT ringIcons = ring ? MakeFont(Px(11), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets") : nullptr;
 
     std::vector<Piece> out;
-    struct Slot { int icon, label, bolt; };  // indices of one device's pieces
+    struct Slot { int icon, plug, label, bolt; };  // indices of one device's pieces (-1 when absent)
     std::vector<Slot> slots;
     if (g_items.empty()) out.push_back({ RenderMask(std::wstring(1, kBatteryUnknown), icons, g_light), fg, 110, 0 });
     for (size_t i = 0; i < g_items.size(); i++) {
@@ -886,7 +887,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         bool hasGrad = false;
         ComputeLevelColors(it, tcTop, tcBot, hasGrad);
         bool showText = !(it.wired && it.hidePctOnCable);
-        bool mark = !it.wired && (it.charging || it.full);  // bolt while charging on dock, green check mark once full; USB cable uses [Mouse] [Plug]
+        bool mark = it.charging || it.full || it.wired;  // always show LightningBolt (0xE945) when charging on dock or cable
         bool link = !it.wired && !mark && g_connectionIcons && it.wirelessLink;  // wireless mark otherwise (opt-in)
         size_t glyph = out.size();
         bool branded = it.accent != Accent::None;
@@ -901,9 +902,11 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         }
         icon.charging = g_animateCharging && it.charging && !it.full;
         out.push_back(std::move(icon));
+        int plugIdx = -1;
         if (it.wired) {
-            // [Mouse] [Plug]
-            Piece plug{ RenderMask(std::wstring(1, kPlug), icons, g_light), it.full ? full : charge, 255, showText ? Px(5) : 0 };
+            // USB Plug (0xECF0) in Cyan
+            plugIdx = (int)out.size();
+            Piece plug{ RenderMask(std::wstring(1, kPlug), plugFont, g_light), charge, 255, showText ? Px(4) : Px(2) };
             out.push_back(std::move(plug));
         }
         int labelIdx = -1;
@@ -919,15 +922,15 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
             }
             labelIdx = (int)out.size();
             out.push_back(std::move(label));
-            if (mark) {
-                markIdx = (int)out.size();
-                out.push_back({ RenderMask(std::wstring(1, it.full ? kCheck : kBolt), bolt, g_light), it.full ? full : charge, a, 0 });
-            } else if (link) {
-                markIdx = (int)out.size();
-                out.push_back({ RenderMask(std::wstring(1, kWifi), bolt, g_light), fg, a * 160 / 255, 0 });
-            }
         }
-        slots.push_back({ (int)glyph, labelIdx >= 0 ? labelIdx : (int)glyph, markIdx });
+        if (mark) {
+            markIdx = (int)out.size();
+            out.push_back({ RenderMask(std::wstring(1, kBolt), bolt, g_light), charge, it.wired ? 255 : a, 0 });
+        } else if (link) {
+            markIdx = (int)out.size();
+            out.push_back({ RenderMask(std::wstring(1, kWifi), bolt, g_light), fg, a * 160 / 255, 0 });
+        }
+        slots.push_back({ (int)glyph, plugIdx, labelIdx, markIdx });
         out.back().gapAfter = i + 1 < g_items.size() ? Px(14) : 0;
         if (!it.label.empty()) {  // tiny caption in the bottom-right corner of the icon
             Piece c{ RenderMask(it.label, caption, g_light), fg, a, 0 };
@@ -939,6 +942,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         for (size_t k = glyph; k < out.size(); k++) out[k].item = (int)i;
     }
     DeleteObject(icons);
+    DeleteObject(plugFont);
     DeleteObject(bolt);
     DeleteObject(text);
     DeleteObject(caption);
@@ -951,8 +955,13 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     bool hasBar = false;
     for (const Slot& s : slots) {
         iconH = std::max(iconH, out[s.icon].m.h);
-        textH = std::max(textH, out[s.label].m.h);
-        hasBar |= out[s.label].barPct >= 0;
+        if (s.label >= 0) {
+            textH = std::max(textH, out[s.label].m.h);
+            hasBar |= out[s.label].barPct >= 0;
+        } else {
+            if (s.plug >= 0) textH = std::max(textH, out[s.plug].m.h);
+            if (s.bolt >= 0) textH = std::max(textH, out[s.bolt].m.h);
+        }
     }
     bool vertical = barH > barW;  // per bar: a secondary taskbar can be docked differently from the main one
     const int stackedBarRoom = hasBar ? barRoom : 0;
@@ -960,15 +969,11 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
     bool stacked = !vertical && g_stacked && !slots.empty() &&
                    barH >= iconH + rowGap + textH + stackedBarRoom + 2 * stackedPadding;
     if (vertical) {
-        // One block per device, centred in the bar's width: icon, then the percentage (and bolt) under it.
-        // Spaced like the notification area's own icons, so the column reads as part of it.
+        // One block per device, centred in the bar's width: icon, then the percentage / plug / bolt under it.
         width = barW;
         const int pad = Px(10), blockGap = Px(12), iconGap = Px(3);
         int y = pad;
         if (slots.empty()) {
-            // No devices yet (startup, or the last one disconnected): only the placeholder icon. Without this
-            // branch the row layout below would keep height = barH, and on a left / right taskbar barH is the
-            // whole screen height, so the strip covered the entire taskbar.
             Piece& ic = out[0];
             ic.px = (barW - ic.m.w) / 2;
             ic.py = y;
@@ -977,40 +982,87 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         }
         for (const Slot& s : slots) {
             Piece& ic = out[s.icon];
-            Piece& lb = out[s.label];
-            int boltW = s.bolt >= 0 ? Px(2) + out[s.bolt].m.w : 0;
             ic.px = (barW - ic.m.w) / 2;
             ic.py = y;
             y += ic.m.h + iconGap;
-            lb.px = (barW - lb.m.w - boltW) / 2;
-            lb.py = y;
-            if (s.bolt >= 0) {
-                out[s.bolt].px = lb.px + lb.m.w + Px(2);
-                out[s.bolt].py = y + (lb.m.h - out[s.bolt].m.h) / 2;
+            int rowW = 0, rowH = 0;
+            bool needGap = false;
+            if (s.plug >= 0) { rowW += out[s.plug].m.w; rowH = std::max(rowH, out[s.plug].m.h); needGap = true; }
+            if (s.label >= 0) { rowW += (needGap ? Px(2) : 0) + out[s.label].m.w; rowH = std::max(rowH, out[s.label].m.h); needGap = true; }
+            if (s.bolt >= 0) { rowW += (needGap ? Px(2) : 0) + out[s.bolt].m.w; rowH = std::max(rowH, out[s.bolt].m.h); }
+            int bx = (barW - rowW) / 2;
+            needGap = false;
+            if (s.plug >= 0) {
+                out[s.plug].px = bx;
+                out[s.plug].py = y + (rowH - out[s.plug].m.h) / 2;
+                bx += out[s.plug].m.w;
+                needGap = true;
             }
-            y += lb.m.h + (lb.barPct >= 0 ? barRoom : 0) + blockGap;
+            if (s.label >= 0) {
+                if (needGap) bx += Px(2);
+                out[s.label].px = bx;
+                out[s.label].py = y + (rowH - out[s.label].m.h) / 2;
+                bx += out[s.label].m.w;
+                needGap = true;
+            }
+            if (s.bolt >= 0) {
+                if (needGap) bx += Px(2);
+                out[s.bolt].px = bx;
+                out[s.bolt].py = y + (rowH - out[s.bolt].m.h) / 2;
+            }
+            y += rowH + (s.label >= 0 && out[s.label].barPct >= 0 ? barRoom : 0) + blockGap;
         }
         height = y - blockGap + pad;
         return out;
     }
     if (stacked) {
-        // Icon on top (bolt to its right), percentage centred under it; the pair centred in the bar's height.
+        // Icon on top, percentage (or plug + bolt when % is hidden on cable) centred under it.
         int top = (barH - (iconH + rowGap + textH + stackedBarRoom)) / 2;
         int x = Px(8);
         for (const Slot& s : slots) {
             Piece& ic = out[s.icon];
-            Piece& lb = out[s.label];
-            int boltW = s.bolt >= 0 ? Px(2) + out[s.bolt].m.w : 0;
-            int slotW = std::max(ic.m.w + boltW, lb.m.w);
-            ic.px = x + (slotW - ic.m.w - boltW) / 2;
-            ic.py = top + (iconH - ic.m.h) / 2;
-            if (s.bolt >= 0) {
-                out[s.bolt].px = ic.px + ic.m.w + Px(2);
-                out[s.bolt].py = top + (iconH - out[s.bolt].m.h) / 2;
+            if (s.label < 0) {
+                // Wired with % hidden: [Mouse] on top, [Plug] [Bolt] centered in the % slot below
+                int botW = 0;
+                if (s.plug >= 0) botW += out[s.plug].m.w;
+                if (s.plug >= 0 && s.bolt >= 0) botW += Px(2);
+                if (s.bolt >= 0) botW += out[s.bolt].m.w;
+                int slotW = std::max(ic.m.w, botW);
+                ic.px = x + (slotW - ic.m.w) / 2;
+                ic.py = top + (iconH - ic.m.h) / 2;
+                int bx = x + (slotW - botW) / 2;
+                int by = top + iconH + rowGap;
+                if (s.plug >= 0) {
+                    out[s.plug].px = bx;
+                    out[s.plug].py = by + (textH - out[s.plug].m.h) / 2;
+                    bx += out[s.plug].m.w + Px(2);
+                }
+                if (s.bolt >= 0) {
+                    out[s.bolt].px = bx;
+                    out[s.bolt].py = by + (textH - out[s.bolt].m.h) / 2;
+                }
+                x += slotW + Px(10);
+            } else {
+                Piece& lb = out[s.label];
+                int topExtra = s.plug >= 0 ? s.plug : s.bolt;
+                int botExtra = (s.plug >= 0 && s.bolt >= 0) ? s.bolt : -1;
+                int topW = ic.m.w + (topExtra >= 0 ? Px(2) + out[topExtra].m.w : 0);
+                int botW = lb.m.w + (botExtra >= 0 ? Px(2) + out[botExtra].m.w : 0);
+                int slotW = std::max(topW, botW);
+                ic.px = x + (slotW - topW) / 2;
+                ic.py = top + (iconH - ic.m.h) / 2;
+                if (topExtra >= 0) {
+                    out[topExtra].px = ic.px + ic.m.w + Px(2);
+                    out[topExtra].py = top + (iconH - out[topExtra].m.h) / 2;
+                }
+                lb.px = x + (slotW - botW) / 2;
+                lb.py = top + iconH + rowGap;
+                if (botExtra >= 0) {
+                    out[botExtra].px = lb.px + lb.m.w + Px(2);
+                    out[botExtra].py = lb.py + (lb.m.h - out[botExtra].m.h) / 2;
+                }
+                x += slotW + Px(10);
             }
-            lb.px = x + (slotW - lb.m.w) / 2;
-            lb.py = top + iconH + rowGap;
-            x += slotW + Px(10);
         }
         width = x - Px(10) + Px(8);
         return out;
